@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Argentina IMF Gold Debt</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: #111; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+  #ui { margin-bottom: 12px; display: flex; gap: 10px; align-items: center; font-family: sans-serif; }
+  #ui button { font-size: 13px; padding: 6px 18px; border-radius: 6px; border: 1px solid #555; background: #222; color: #ccc; cursor: pointer; }
+  #ui button:hover { background: #333; }
+  #ui button:disabled { opacity: 0.5; cursor: default; }
+  #rec-status { font-size: 12px; color: #888; font-family: sans-serif; max-width: 500px; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <button id="btn-record">⏺ Record WebM</button>
+  <span id="rec-status">Click Record — animation starts automatically and downloads when done.</span>
+</div>
+<canvas id="c"></canvas>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<script>
+// ── Layout ──────────────────────────────────────────────────────────────────
+const CW = 800;
+const HEADER_H = 80;   // title + subtitle area
+const PHYSICS_H = 440; // dropping zone
+const FOOTER_H = 32;   // caption
+const CH = HEADER_H + PHYSICS_H + FOOTER_H; // 552 total
+
+// ── Ingot config ────────────────────────────────────────────────────────────
+const TOTAL  = 279;
+const BATCH  = 10;
+const DRAW_W = 44, DRAW_H = 20;
+const PHYS_W = DRAW_W - 2, PHYS_H = DRAW_H - 2;
+const INTERVAL = 280; // 3× speed
+
+const goldFills = ['#F0C040','#E8B830','#F5CA50','#DCA820','#EDBC38','#F2C535'];
+
+// ── State ────────────────────────────────────────────────────────────────────
+let engine, runner, world;
+let dropCount = 0, dropInterval = null;
+let mediaRecorder = null, recordedChunks = [];
+let animFrame = null;
+let done = false;
+
+const canvas    = document.getElementById('c');
+const ctx       = canvas.getContext('2d');
+canvas.width    = CW;
+canvas.height   = CH;
+
+const btnRecord = document.getElementById('btn-record');
+const recStatus = document.getElementById('rec-status');
+
+// ── Fonts (load before first draw) ──────────────────────────────────────────
+const font = new FontFace('Inter', 'url(https://fonts.gstatic.com/s/inter/v13/UcCO3FwrK3iLTeHuS_fvQtMwCp50KnMw2boKoduKmMEVuLyfAZ9hiA.woff2)');
+font.load().then(f => { document.fonts.add(f); }).catch(() => {});
+
+// ── Physics init ─────────────────────────────────────────────────────────────
+function initPhysics() {
+  if (runner) Matter.Runner.stop(runner);
+  if (engine) Matter.World.clear(world); 
+
+  engine = Matter.Engine.create({
+    gravity: { y: 2.0 },
+    positionIterations: 20,
+    velocityIterations: 16,
+    constraintIterations: 4,
+    enableSleeping: true
+  });
+  world = engine.world;
+
+  // Floor and walls offset by HEADER_H so physics lives in the correct vertical zone
+  const S = { isStatic: true, friction: 1.0, render: { visible: false } };
+  const floorY  = HEADER_H + PHYSICS_H + 25;
+  const wallMid = HEADER_H + PHYSICS_H / 2;
+  Matter.World.add(world, [
+    Matter.Bodies.rectangle(CW/2,  floorY,   CW+100, 50,   S),
+    Matter.Bodies.rectangle(-25,   wallMid,  50,     CH*2, S),
+    Matter.Bodies.rectangle(CW+25, wallMid,  50,     CH*2, S),
+  ]);
+
+  runner = Matter.Runner.create({ delta: 1000/60 });
+  Matter.Runner.run(runner, engine);
+}
+
+// ── Draw loop ─────────────────────────────────────────────────────────────────
+function drawFrame() {
+  // Background
+  ctx.fillStyle = '#0d0d0d';
+  ctx.fillRect(0, 0, CW, CH);
+
+  // ── Header ──
+  // Title
+  ctx.fillStyle = '#f5f0e8';
+  ctx.font = '600 19px Inter, sans-serif';
+  ctx.textBaseline = 'top';
+  ctx.fillText('Argentina owes ', 24, 18);
+
+  // Measure "Argentina owes " to position counter
+  const prefixW = ctx.measureText('Argentina owes ').width;
+  ctx.fillStyle = '#F0C040';
+  const counterText = dropCount.toLocaleString();
+  ctx.fillText(counterText, 24 + prefixW, 18);
+  const counterW = ctx.measureText(counterText).width;
+  ctx.fillStyle = '#f5f0e8';
+  ctx.fillText(' tonnes of gold to the IMF', 24 + prefixW + counterW, 18);
+
+  // Subtitle
+  ctx.fillStyle = '#777';
+  ctx.font = '400 12px Inter, sans-serif';
+  ctx.fillText('As of Apr. 24, 2026  ·  Each bar = 1 tonne of gold (~$150M)  ·  Total debt: $41,789,000,000', 24, 48);
+
+  // Thin separator line
+  ctx.strokeStyle = '#222';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, HEADER_H - 1);
+  ctx.lineTo(CW, HEADER_H - 1);
+  ctx.stroke();
+
+  // ── Gold bars ──
+  Matter.Composite.allBodies(world)
+    .filter(b => b.label === 'bar')
+    .forEach(b => {
+      ctx.save();
+      ctx.translate(b.position.x, b.position.y);
+      ctx.rotate(b.angle);
+      const hw = DRAW_W/2, hh = DRAW_H/2;
+
+      ctx.fillStyle = b.render.fillStyle;
+      ctx.beginPath(); ctx.roundRect(-hw, -hh, DRAW_W, DRAW_H, 2); ctx.fill();
+
+      // Highlight
+      ctx.fillStyle = 'rgba(255,245,180,0.22)';
+      ctx.beginPath(); ctx.roundRect(-hw+2, -hh+2, DRAW_W-4, DRAW_H*0.38, 1); ctx.fill();
+
+      // Stroke
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath(); ctx.roundRect(-hw, -hh, DRAW_W, DRAW_H, 2); ctx.stroke();
+
+      ctx.restore();
+    });
+
+  // ── Footer caption ──
+  const footerY = HEADER_H + PHYSICS_H;
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(0, footerY, CW, FOOTER_H);
+
+  ctx.textBaseline = 'middle';
+  const captionY = footerY + FOOTER_H / 2;
+
+  ctx.font = '600 11px Inter, sans-serif';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Source:', 24, captionY);
+  const sw = ctx.measureText('Source:').width;
+
+  ctx.font = '400 11px Inter, sans-serif';
+  ctx.fillStyle = '#555';
+  ctx.fillText(' IMF   ·   ', 24 + sw, captionY);
+  const imfw = ctx.measureText(' IMF   ·   ').width;
+
+  ctx.font = '600 11px Inter, sans-serif';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Visualization:', 24 + sw + imfw, captionY);
+  const vw = ctx.measureText('Visualization:').width;
+
+  ctx.font = '400 11px Inter, sans-serif';
+  ctx.fillStyle = '#555';
+  ctx.fillText(' Franco Guiragossian  ·  dataviz.ar', 24 + sw + imfw + vw, captionY);
+
+  if (!done) animFrame = requestAnimationFrame(drawFrame);
+}
+
+// ── Drop logic ────────────────────────────────────────────────────────────────
+function dropBatch() {
+  const remaining = TOTAL - dropCount;
+  const n = Math.min(remaining, BATCH);
+
+  for (let i = 0; i < n; i++) {
+    const x = 80 + Math.random() * (CW - 160);
+    const y = HEADER_H - DRAW_H - i * (DRAW_H + 6) - Math.random() * 10;
+    const angle = (Math.random() - 0.5) * 0.08;
+    const bar = Matter.Bodies.rectangle(x, y, PHYS_W, PHYS_H, {
+      label: 'bar',
+      restitution: 0.0,
+      friction: 1.0,
+      frictionAir: 0.04,
+      frictionStatic: 1.2,
+      slop: 0.02,
+      angle,
+      sleepThreshold: 30,
+      render: { fillStyle: goldFills[Math.floor(Math.random() * goldFills.length)] }
+    });
+    Matter.World.add(world, bar);
+    dropCount++;
+  }
+
+  if (dropCount >= TOTAL) {
+    clearInterval(dropInterval);
+    dropInterval = null;
+    // Settle for 3s then freeze + stop recording
+    setTimeout(() => {
+      done = true;
+      Matter.Runner.stop(runner);
+      // Draw one last frame so it's not frozen mid-motion
+      drawFrame();
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+        recStatus.textContent = 'Done! Saving file…';
+      }
+    }, 3000);
+  }
+}
+
+// ── Recording ─────────────────────────────────────────────────────────────────
+btnRecord.addEventListener('click', () => {
+  done = false;
+  dropCount = 0;
+  recordedChunks = [];
+  if (animFrame) cancelAnimationFrame(animFrame);
+  initPhysics();
+  drawFrame();
+
+  const stream   = canvas.captureStream(60);
+  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    ? 'video/webm;codecs=vp9' : 'video/webm';
+
+  mediaRecorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
+  mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    const blob = new Blob(recordedChunks, { type: 'video/webm' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href = url; a.download = 'argentina_imf_gold.webm'; a.click();
+    URL.revokeObjectURL(url);
+    recStatus.textContent = 'Downloaded! Convert: ffmpeg -i argentina_imf_gold.webm -c:v libx264 -crf 18 -pix_fmt yuv420p output.mp4';
+    btnRecord.textContent  = '⏺ Record again';
+    btnRecord.disabled     = false;
+  };
+
+  mediaRecorder.start();
+  btnRecord.textContent = '⏺ Recording…';
+  btnRecord.disabled    = true;
+  recStatus.textContent = 'Recording… animation will auto-stop and download when complete.';
+
+  dropInterval = setInterval(dropBatch, INTERVAL);
+});
+</script>
+</body>
+</html>
